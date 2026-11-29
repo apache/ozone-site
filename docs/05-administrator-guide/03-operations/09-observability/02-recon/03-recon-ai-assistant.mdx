@@ -6,7 +6,7 @@ sidebar_label: Recon AI Assistant
 
 The **Recon AI Assistant** lets you ask questions about your Apache Ozone cluster in plain English
 and get answers assembled from the data Recon already collects. It is an optional, **disabled by
-default**, experimental feature of the Recon service.
+default**, Alpha feature of the Recon service.
 
 > **Note:** This page is for operators (who enable, secure, configure and run the assistant) and end
 > users (who ask it questions). It is not a code walkthrough.
@@ -34,7 +34,7 @@ those reads, and writes back a readable summary.
 
 > **Important:** The assistant calls an **external `LLM` provider**, so cluster metadata leaves your
 > network when it is used. Read [Data sent to third-party providers](#5-data-sent-to-third-party-llm-providers)
-> before enabling it. The feature is marked **Beta** and may change between releases.
+> before enabling it. The feature is marked **Alpha** in the Recon UI and may change between releases.
 
 ## 2. Architecture at a glance
 
@@ -190,9 +190,9 @@ cluster before enabling it.
 
 - The user's **question text**.
 - **Earlier turns of the conversation** - the chat window sends recent questions and answers with
-  each new question, and Recon includes up to the last 8 turns (within `history.max.chars`) in both
-  provider calls. Earlier answers can contain cluster metadata. Set `history.max.chars` to `0` to
-  stop sending them.
+  each new question, and Recon includes up to the last 8 turns (within `history.max.chars`) in the
+  tool-selection and summarization calls. Earlier answers can contain cluster metadata. Set
+  `history.max.chars` to `0` to stop sending them.
 - The **system prompts** (the catalog of Recon tools and the semantic guide describing them).
 - The **raw JSON results** of the Recon reads used to answer - this is cluster **metadata** such as
   volume / bucket / key names, paths, container and pipeline IDs, sizes, counts, and health states.
@@ -337,7 +337,7 @@ configured provider.
 4. Restart Recon and verify:
    - `GET /api/v1/chatbot/health`
    - `GET /api/v1/chatbot/models`
-   - open the assistant panel in the Recon UI.
+   - open **Recon AI** from the Recon navigation menu.
 
 When the feature is disabled, none of its components are wired in and it cannot affect Recon.
 
@@ -357,6 +357,7 @@ All keys are under the prefix `ozone.recon.chatbot.`.
 |---|---|---|
 | `provider` | `gemini` | Default provider: `openai`, `gemini`, `anthropic`, or `gateway`. |
 | `default.model` | `gemini-2.5-flash` | Default model when none is requested or the requested one is unavailable. |
+| `max.tokens` | `8192` | Maximum output tokens per provider call. Raise it for reasoning models (for example `gemini-2.5-pro`) that spend output tokens on internal thinking. |
 
 ### API keys (see Section 6)
 
@@ -381,7 +382,6 @@ All keys are under the prefix `ozone.recon.chatbot.`.
 |---|---|---|
 | `exec.require.safe.scope` | `true` | Require a bucket-scoped prefix for key listings. Keep enabled in production (see [Limits](#11-limits--boundary-conditions)). |
 | `max.tool.calls` | `5` | Maximum number of Recon reads a single question may trigger. |
-| `max.tokens` | `8192` | Maximum output tokens per provider call. Raise it for reasoning models (for example `gemini-2.5-pro`) that spend output tokens on internal thinking. |
 
 ### Conversation memory
 
@@ -542,10 +542,11 @@ interpreting answers:
   exceeding `request.timeout.ms` get HTTP 504.
 - **Limited conversation memory.** The chat window sends recent turns with each question, so a
   follow-up such as "which of them are stale?" can refer to an earlier answer. Recon uses at most
-  the last 8 turns (about four questions and answers), trimmed to `history.max.chars`, and passes
-  them to the model only as a hint for resolving references, not as a source of cluster data. Set
-  `history.max.chars` to `0` to turn memory off. Repeat any detail from older or very long answers
-  in the new question.
+  the last 8 turns (about four questions and answers), trimmed to `history.max.chars`. Each turn is
+  also shortened first: a question keeps its first 500 characters and an answer its first 1000.
+  Recon passes these turns to the model only as a hint for resolving references, not as a source of
+  cluster data. Set `history.max.chars` to `0` to turn memory off. Repeat any detail from older or
+  very long answers in the new question.
 - **Honest answers.** Truncation, empty results, and sampling are called out in the response text.
 
 ## 12. REST API endpoints
@@ -570,8 +571,9 @@ Request (`model`, `provider`, `userId`, and `history` are optional):
 ```
 
 `history` lists earlier turns, oldest first, each with a `role` (`user` or `assistant`) and its
-`content`. Recon ignores other roles and blank turns, keeps the last 8, and trims them to
-`history.max.chars`. Omit it for a stand-alone question.
+`content`. Recon ignores other roles and blank turns, keeps the last 8, shortens long turns (a
+question to 500 characters, an answer to 1000), and trims the total to `history.max.chars`. Omit it
+for a stand-alone question.
 
 Response:
 
@@ -672,6 +674,7 @@ The shipped versions are tuned for Recon - change them deliberately.
 | "No API key configured" | Check the provider, the key, and `hadoop.security.credential.provider.path`. |
 | `llmClientAvailable: false` after enabling `JCEKS` | Wrong/missing keystore password (`HADOOP_CREDSTORE_PASSWORD` or the password file), or the alias name does not match the config key. A bad password makes **all** aliases in that keystore unreadable. |
 | Chat works but you expected `JCEKS` to be in use | A plaintext `*.api.key` is still present and is used as fallback. Remove it; confirm `ozone getconf` reports the key as missing. |
+| HTTP 404 on `/api/v1/chatbot/*` | The feature is disabled. Recon registers these endpoints only when `enabled` is `true`; set it and restart Recon. |
 | HTTP 504 (timeout) / HTTP 503 (overloaded) | Tune `thread.pool.size`, `max.queue.size`, `request.timeout.ms`. |
 | Stale answers | Recon sync lag - answers reflect the last sync. Check `api_v1_task_status`. |
 | Egress / connection failures | Firewall, proxy, or `*.base.url`. See [Prerequisites & egress](#4-prerequisites--network-egress). |
