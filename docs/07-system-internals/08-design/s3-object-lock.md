@@ -317,12 +317,11 @@ So a user who can only write data cannot set a lock by adding a header.
 ##### Access Type Mapping
 
 Policy items without `action-matches` are checked by access type only.
-The S3 actions are the AWS permission names; `GetBucketObjectLockConfiguration` / `PutBucketObjectLockConfiguration` authorize the `GetObjectLockConfiguration` / `PutObjectLockConfiguration` APIs.
 
 | S3 Action                          | Resource | Access type          | Description                                                                 |
 |:-----------------------------------|:---------|:---------------------|:----------------------------------------------------------------------------|
-| `GetBucketObjectLockConfiguration` | Bucket   | `READ`               | Read the bucket's Object Lock settings.                                     |
-| `PutBucketObjectLockConfiguration` | Bucket   | `WRITE`              | Set the bucket's default retention (mode, duration, event hold).            |
+| `GetObjectLockConfiguration`       | Bucket   | `READ`               | Read the bucket's Object Lock settings.                                     |
+| `PutObjectLockConfiguration`       | Bucket   | `WRITE`              | Set the bucket's default retention (mode, duration, event hold).            |
 | `GetObjectRetention`               | Key      | `READ`               | Read the retention mode, date and event hold.                               |
 | `PutObjectRetention`               | Key      | `WRITE`              | Set, extend, shorten or remove a retention; set or release an event hold.   |
 | `GetObjectLegalHold`               | Key      | `READ`               | Read the legal hold.                                                        |
@@ -346,7 +345,7 @@ some requests also need a second action, depending on their headers, the bypass 
 
 | S3 API                                                    | Main S3 action       | Header or condition                                                                                    | Dependent S3 action                        | Access type             | If denied                                   |
 |:----------------------------------------------------------|:---------------------|:-------------------------------------------------------------------------------------------------------|:-------------------------------------------|:------------------------|:--------------------------------------------|
-| `CreateBucket`                                            | `CreateBucket`       | `x-amz-bucket-object-lock-enabled: true`                                                               | `PutBucketObjectLockConfiguration`         | `WRITE` (bucket)        | Request fails                               |
+| `CreateBucket`                                            | `CreateBucket`       | `x-amz-bucket-object-lock-enabled: true`                                                               | `PutObjectLockConfiguration`               | `WRITE` (bucket)        | Request fails                               |
 | `PutObject`, `CopyObject` (destination), `CreateMultipartUpload` | `PutObject`   | `x-amz-object-lock-mode`, `-retain-until-date`, `-event-hold`, `-event-hold-duration-days` / `-years` | `PutObjectRetention`                       | `WRITE` (key)           | Request fails                               |
 | `PutObject`, `CopyObject` (destination), `CreateMultipartUpload` | `PutObject`   | `x-amz-object-lock-legal-hold`                                                                         | `PutObjectLegalHold`                       | `WRITE` (key)           | Request fails                               |
 | `GetObject`, `HeadObject`                                 | `GetObject`          | The bucket has Object Lock enabled                                                                     | `GetObjectRetention`, `GetObjectLegalHold` | `READ` (key)            | OM drops the lock information, so S3 Gateway omits the `x-amz-object-lock-*` headers; the read succeeds |
@@ -526,7 +525,7 @@ AWS S3 runs on infrastructure that users cannot reach. Ozone is self-managed, so
 * A key under Compliance retention or a legal hold cannot be overwritten or deleted by anyone, including Ozone administrators, until the retention expires or the hold is removed.
   Only an Ozone administrator can release a Compliance retention first, and only while `ozone.om.object.lock.compliance.reduce.enabled` is on
   (see [Releasing a Compliance Retention](#4-releasing-a-compliance-retention)).
-* **With Ranger, only `action-matches` separates lock permissions.** `PutObjectRetention`, `PutObjectLegalHold` and `PutBucketObjectLockConfiguration` all map to `WRITE`, the same as writing data.
+* **With Ranger, only `action-matches` separates lock permissions.** `PutObjectRetention`, `PutObjectLegalHold` and `PutObjectLockConfiguration` all map to `WRITE`, the same as writing data.
   * An item that grants `WRITE` without `action-matches` (or with `*`) allows every lock change, from any client, including setting Compliance, which only an Ozone administrator can undo.
   * To let a principal write and delete data without changing locks, or only change some locks (for example only `PutObjectLegalHold`), use `action-matches` on its items,
     and make sure no other item grants it `WRITE` on the same resources without the condition. Ranger allows a request if any item matches.
