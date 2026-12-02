@@ -39,9 +39,9 @@ The framework has three parts:
 
 ## 2. Problem
 
-Many Ozone features run as background pipelines that cross services: deletion, replication, container balancing, snapshot cleanup. When one slows down or stops, operators struggle to find out why:
+Many Ozone features do their work in the background, and that work often moves through more than one service. Examples are deletion, replication, container balancing and snapshot cleanup. When one of them slows down or stops, it is hard for an operator to find out why:
 
-1. **The knowledge is spread out.** Diagnosing a pipeline means knowing many metrics across OM, SCM and the Datanodes: which are gauges and which are counters, which only move on the leader, and how they relate to each other.
+1. **The knowledge is spread out.** Diagnosing one of these features means knowing many metrics across OM, SCM and the Datanodes: which are gauges and which are counters, which only move on the leader, and how they relate to each other.
 2. **Dashboards show data, not conclusions.** A graph can show a flat line, but it cannot say whether that is healthy (nothing to do), expected (the service is holding work back on purpose) or a real stall.
 3. **Diagnosis is slow and inconsistent.** Two engineers looking at the same problem can reach different conclusions, because they run different queries at different times.
 
@@ -54,10 +54,10 @@ We want one place in Recon that gives a clear, repeatable answer, built from evi
 - **Name the stalled stage**, with a confidence level and evidence that can be reproduced.
 - **Show progress over time.** Graphs over a time window make "stuck" and "progressing slowly" look different.
 - **Be easy to find.** Operators start from the Recon navigation bar and pick a diagnosis.
-- **One URL for people and scripts.** The same URL opens the page in a browser and returns JSON to `curl`. Runbooks and alerting tools can link to it.
+- **One URL for the UI and the API.** An operator who opens the diagnosis URL in a browser sees the Diagnose page. A tool such as `curl`, a monitoring script or an automation job that calls the same URL gets the result as JSON. A runbook or an alert can therefore include one link that works for both.
 - **Be pluggable.** A new diagnosis needs no framework, endpoint or UI change.
-- **Degrade gracefully.** If Prometheus, a metric or SCM is unavailable, only the affected checks become `UNKNOWN`. The rest of the page still renders.
-- **Add no new server-side surface.** No new Ozone metrics, RPCs, protobuf messages, RocksDB tables or persistent state.
+- **Degrade gracefully.** Recon reads its evidence from Prometheus, from SCM over RPC, from its OM DB replica and from its node manager. If Recon cannot read one of these sources, for example Prometheus is not configured or a metric is missing in this Ozone version, only the checks that need that source report `UNKNOWN` ("no evidence"), together with the query that failed. Recon does not guess `PASS` or `FAIL` without evidence, and the other checks and the rest of the page still render. A check can also use a second source: if the SCM RPC fails, the SCM deletion backlog is read from the Prometheus gauge instead, and the result says which source was used. `UNKNOWN` is only about Recon's own access to data. When the data shows a service is not ready, that is a finding: for example, SCM in safe mode is reported as a `FAIL` by the SCM deletion diagnosis.
+- **Start from existing signals.** The first diagnoses use only metrics and RPCs that Ozone already has, so they work on released versions without server changes. This is a starting point, not a hard limit. Existing metrics often show *that* a stage stopped but not *why*. For example, SCM can stop sending delete commands because the containers are OPEN or under-replicated, or because SCMBlockDeletingService itself is stuck. When a diagnosis cannot tell such causes apart, the gap is recorded in the provider and a new metric is proposed in Ozone under its own Jira. Recon itself adds no RocksDB tables or persistent state.
 - **Keep the cost bounded.** Many people opening the same diagnosis must not overload Prometheus or Recon.
 
 ### Non-goals
@@ -74,7 +74,7 @@ We want one place in Recon that gives a clear, repeatable answer, built from evi
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Component** | One diagnosable unit, identified by the `component` parameter, for example `SCMDeletionService`. Each component is implemented by one `DiagnosisProvider`. |
 | **Category**  | A group of related components shown together in the catalog, for example *Deletion*.                                                                           |
-| **Stage**     | One step of the pipeline a component covers, for example "SCM -> Datanode dispatch". The UI shows one step per stage.                                            |
+| **Stage**     | One step of the work a component checks, for example "SCM -> Datanode dispatch". The UI shows one step per stage.                                                |
 | **Rule**      | One check of one stage. It returns a status and evidence.                                                                                                        |
 | **Panel**     | One graph over the diagnosis window, with a sentence on what healthy looks like.                                                                                 |
 | **Fact**      | One headline number, such as a backlog or a rate, with its source.                                                                                               |
@@ -94,10 +94,27 @@ flowchart LR
   DIAG --> GUIDE["Troubleshooting guide"]
 ```
 
+The catalog is organized by feature first and by service second:
+
+- A **category** is an Ozone feature that does background work, for example *Deletion*.
+- Inside a category there is one **component** for each service the feature runs on (OM, SCM, Datanode), because each service has its own metrics and its own operator actions.
+
+For example, the *Deletion* category has three components:
+
+| Component                 | Service  | Question it answers                                                        |
+| ------------------------- | -------- | -------------------------------------------------------------------------- |
+| `OMDeletionService`       | OM       | Are deleted keys and directories being purged by OM and handed to SCM?     |
+| `SCMDeletionService`      | SCM      | Are block delete commands sent to the Datanodes and acknowledged?          |
+| `DatanodeDeletionService` | Datanode | Are Datanodes receiving delete commands and removing block data from disk? |
+
+The steps are:
+
 1. The operator opens **Diagnose** from the navigation bar.
-2. The page lists the diagnoses, grouped by category and then by service.
-3. The operator picks one, optionally sets a time window and a Datanode, and clicks **Diagnose**.
+2. The page lists the diagnoses, grouped by category (feature) and then by service.
+3. The operator picks one, for example *Datanode block deletion*, optionally sets a time window, and clicks **Diagnose**.
 4. Recon runs the rules and shows the verdict, the evidence, graphs and next steps.
+
+Some components look at one service instance at a time. Only for these, the operator can also pick one Datanode, for example to ask "is block deletion progressing on `dn1`?" instead of checking all Datanodes together. In the deletion diagnoses only `DatanodeDeletionService` supports this; OM and SCM state is cluster-wide. See [Datanode scope](#step-5-support-datanode-scope-if-it-makes-sense).
 
 ### 5.2 Why Recon
 
@@ -181,7 +198,7 @@ public interface DiagnosisProvider {
   String getDescription();           // one sentence shown in the catalog
   String getTroubleshootingPath();   // relative to the configured base URL
   default boolean supportsDatanodeScope() { return false; }
-  List<DiagnosisRule> getRules();    // in pipeline order
+  List<DiagnosisRule> getRules();    // in stage order
   List<DiagnosisPanel> getPanels();  // in display order
   List<DiagnosisFact> collectFacts(DiagnosisContext ctx);  // best effort, never throws
 }
@@ -189,7 +206,8 @@ public interface DiagnosisProvider {
 public interface DiagnosisRule {
   String getId();                    // stable, e.g. S3-dispatch
   String getTitle();                 // e.g. "Delete commands are dispatched"
-  String getStage();                 // pipeline stage this rule checks
+  String getStage();                 // stage this rule checks
+  default boolean isRequired() { return false; }  // HEALTHY needs this rule evaluated
   DiagnosisRuleResult evaluate(DiagnosisContext ctx) throws Exception;
   static DiagnosisRule of(String id, String title, String stage, Evaluator e) { ... }
 }
@@ -215,6 +233,7 @@ classDiagram
     +getId() String
     +getTitle() String
     +getStage() String
+    +isRequired() boolean
     +evaluate(ctx) DiagnosisRuleResult
   }
   class DiagnosisRuleResult {
@@ -259,6 +278,7 @@ Notes:
 
 - **Categories** are plain display names, not an enum, so a new category needs no framework change. The catalog shows categories, and the providers inside them, in the order they are registered in `DiagnosisModule`.
 - **Rules are independent.** They never call each other and share data only through `DiagnosisContext`, which caches reads so that a query used by two rules runs once.
+- **Prerequisites are checked, not inherited.** Some checks only make sense after another condition holds. For example, "Datanodes process delete commands" only makes sense if SCM sent commands. Such a rule reads the prerequisite signal itself, usually through a shared query constant or a helper method in the provider, and returns `SKIPPED` when the prerequisite does not hold. Because reads are cached, this costs no extra query, and the rule stays correct even if the rule that owns the prerequisite is `UNKNOWN` or reordered. The framework does not model a dependency graph between rules; that would make the verdict depend on evaluation order and harder to explain.
 - **Stages** are plain strings. Several rules can share a stage; the UI shows the worst status of its rules.
 
 ### 6.3 Rule statuses
@@ -270,6 +290,14 @@ Notes:
 | `FAIL`    | The stage has stopped.                                                               | The first `FAIL` is the verdict.                                    |
 | `SKIPPED` | Nothing to do at this stage, so nothing to check.                                    | None, and does not lower confidence.                                  |
 | `UNKNOWN` | The rule could not be evaluated: missing data, an error, or the time budget ran out. | Lowers confidence; too many lead to `INSUFFICIENT_DATA`.            |
+
+### 6.4 Ownership of diagnosis rules
+
+The rules encode knowledge about how OM, SCM and the Datanodes behave, so they can go out of date when that behaviour changes. To keep them current:
+
+- Each provider names the Ozone classes and metrics it depends on, as constants and in its Javadoc. A change to those classes should also update the provider, in the same way that a change to a metric updates its documentation.
+- The maintainers of a feature (for example deletion) review changes to its provider. The Recon maintainers own only the framework.
+- An integration test checks that every metric a rule uses exists on a running cluster, and fault tests check the verdicts (see [Step 7](#step-7-write-tests)). A renamed or removed metric then fails a test instead of silently making the rule `UNKNOWN`.
 
 ## 7. REST API
 
@@ -370,22 +398,34 @@ sequenceDiagram
 
 ## 8. How the verdict is chosen
 
-Rules are ordered by pipeline stage. **All** rules run and all their evidence is returned. Then:
+Rules are ordered by stage. **All** rules run and all their evidence is returned. Then:
 
 1. If any rule is `FAIL`, the first `FAIL` is the verdict (severity `CRITICAL`).
 2. Else, if any rule is `WARN`, the first `WARN` is the verdict (severity `WARNING`).
-3. Else, if more than half of the rules are `UNKNOWN`, the verdict is `INSUFFICIENT_DATA` (severity `UNKNOWN`).
+3. Else, if any **required** rule is `UNKNOWN`, or more than half of all rules are `UNKNOWN`, the verdict is `INSUFFICIENT_DATA` (severity `UNKNOWN`).
 4. Else the verdict is `HEALTHY` (severity `OK`).
 
 A real `FAIL` or `WARN` is always reported, even when many other rules are `UNKNOWN`; the low coverage shows up in the confidence instead.
 
+Rules are not equally important. A provider marks the rules that decide whether the component works at all as **required** (`isRequired()`), for example "SCM sends delete commands" and "Datanodes acknowledge them". Recon never reports `HEALTHY` while a required rule is `UNKNOWN`, however many other rules passed. The "more than half" limit is only a backstop for the remaining rules. It is a simple starting value that can be explained to an operator; it is not tuned, and it can be revisited once we have results from real clusters.
+
+#### Affected stage, not proven root cause
+
+The verdict names the **earliest stage that is failing**. That is the first place an operator should look, but it is not proof of the root cause. A problem downstream can push back on earlier stages. For example, slow Datanodes make the SCM deleted block log grow, and OM then throttles key deletion because SCM is behind.
+
+The framework handles this in three ways:
+
+- **Back-pressure is a `WARN` that points downstream.** A rule that sees a stage held back by a later one (for example, OM throttled because of SCM lag) reports a `WARN` that names the later stage and links to that component's diagnosis. It does not report a `FAIL` for its own stage.
+- **Every failing stage is shown.** The verdict is the first `FAIL`, but the response and the stage strip show every `FAIL` and `WARN`, so an operator sees when a later stage is also failing.
+- **Related components are linked.** The result page links the other components of the same category, so an operator can follow the flow to the service that is actually stuck.
+
 ```mermaid
 flowchart TD
-  START(["All rules evaluated<br/>in pipeline order"]) --> F{"Any FAIL?"}
+  START(["All rules evaluated<br/>in stage order"]) --> F{"Any FAIL?"}
   F -->|yes| VF["First FAIL<br/>CRITICAL"]
   F -->|no| W{"Any WARN?"}
   W -->|yes| VW["First WARN<br/>WARNING"]
-  W -->|no| U{"More than half<br/>UNKNOWN?"}
+  W -->|no| U{"Required rule UNKNOWN,<br/>or more than half UNKNOWN?"}
   U -->|yes| VI["INSUFFICIENT_DATA"]
   U -->|no| VH["HEALTHY"]
 ```
@@ -394,23 +434,37 @@ flowchart TD
 
 | Verdict               | `HIGH`                           | `MEDIUM`                                                      | `LOW`                                      |
 | --------------------- | ---------------------------------- | --------------------------------------------------------------- | -------------------------------------------- |
-| `FAIL`              | Every stage before it was checked. | An earlier stage is `UNKNOWN`, so it could be the real cause. | More than half of the rules are `UNKNOWN`. |
+| `FAIL`              | Every stage before it was checked, with full data coverage. | An earlier stage is `UNKNOWN`, or some instances did not report a metric the rule needs. | More than half of the rules are `UNKNOWN`. |
 | `WARN`              | -                                  | Always: a warning is not a confirmed stall.                     | More than half of the rules are `UNKNOWN`. |
-| `HEALTHY`           | No rule is `UNKNOWN`.            | Some rules are `UNKNOWN`.                                     | -                                            |
+| `HEALTHY`           | No rule is `UNKNOWN` and every expected instance reported. | Some optional rules are `UNKNOWN`, or some instances did not report. | -                                            |
 | `INSUFFICIENT_DATA` | -                                  | -                                                               | Always.                                      |
 
-Because `SKIPPED` does not lower confidence, an idle cluster shows `HEALTHY / HIGH`, not a list of `UNKNOWN`s. There is no scoring model: anyone can reproduce a verdict by running the listed queries.
+Because `SKIPPED` does not lower confidence, an idle cluster shows `HEALTHY / HIGH`, not a list of `UNKNOWN`s. There is no scoring model: every verdict can be traced back to the recorded rule results.
 
-This is why **rule order matters**. The provider lists rules in pipeline order, so the verdict names the earliest stage that stopped, which is usually the cause; later stages often fail only as a consequence.
+This is why **rule order matters**. The provider lists rules in stage order, so the verdict names the earliest stage that stopped. Later stages often fail only as a consequence; see [Affected stage, not proven root cause](#affected-stage-not-proven-root-cause) for the opposite case.
+
+### 8.2 Reproducing a diagnosis
+
+A diagnosis is evaluated at one point in time, `generatedAt`. Every instant query is sent with `time=<generatedAt>`, and every range query ends at `generatedAt`, so all rules see the same window. The response records, for every rule, the resolved query, the observed value and the source, including values read from SCM RPC, the Recon OM DB and the node manager.
+
+This gives two ways to reproduce a result later:
+
+- **The saved JSON is the record.** Attaching the response to a ticket keeps exactly what Recon saw, including current state that cannot be read again later.
+- **The Prometheus part can be re-run.** Running a recorded query with `time=<generatedAt>` returns the same value as long as Prometheus still holds that data. Current state from SCM or the OM DB cannot be re-read for a past time; only its recorded value is available.
 
 ## 9. Principles for writing rules
 
 - **Judge progress, not size.** A large backlog that is shrinking is healthy. Compare counters over the window (`increase(...[${window}])`) and the value at the start of the window (`offset ${window}`) with the value now. Avoid fixed size thresholds.
 - **Missing data is not zero.** Use `scalar()` for signals the rule needs; it throws when there is no data and the rule becomes `UNKNOWN` with its query. A metric renamed between releases then shows up as `UNKNOWN`, not as a false `HEALTHY`.
-- **Handle leaders correctly.** For services that run only on the OM or SCM leader:
-  - sum counters across instances (`sum(increase(...))`), so progress on any instance counts and a former leader adds nothing;
-  - take replicated gauges with `max`;
-  - take run timestamps from the most recent instance (`max(...)`).
+- **Handle leaders correctly.** For each metric, check in the Ozone code *where* it is updated, because OM and SCM metrics fall into two groups:
+  - **Updated only on the leader**, for example in the background service itself (keys sent for purge, SCM delete commands sent). Sum these across instances (`sum(increase(...))`), so progress on any instance counts and a follower adds nothing, also across a leader change.
+  - **Updated when a Ratis transaction is applied**, for example in `validateAndUpdateCache()` (keys purged). Every OM or SCM applies the same transaction, so summing counts each operation once per instance. Take these with `max(increase(...))` across instances.
+  - Take replicated gauges with `max`.
+  - Take run timestamps from the **current leader**, by joining with the leader-state gauge of `OMHAMetrics` or `SCMHAMetrics` (`... and on(instance) <leader state> == 1`). A former leader's timestamp stops moving, so taking `max` over all instances would make a stopped service look active until the stale threshold passes. If the leader gauge is missing, fall back to `max` and lower the confidence.
+  - A leader change inside the window is not a stall by itself. Rules judge progress with counters summed over all instances, so the work done by the old and the new leader both count.
+- **Check coverage, not only success.** A query can succeed but return data for only some instances, for example 70 of the 100 Datanodes Recon knows. Per-instance rules compare the instances that reported with the in-service Datanodes (or OM and SCM nodes) Recon knows. Missing instances are listed in the evidence, the data source is reported as `PARTIAL`, and the confidence is lowered. A rule never reports `HEALTHY` for instances that did not report.
+- **Use the configured interval.** A threshold that depends on how often a service runs, such as "has not run recently", is a multiple of the configured service interval, not a fixed number of seconds. Each such threshold also has a Recon configuration key to override it.
+- **Allow for delay between stages.** Work sent at the end of the window may not be finished yet. When a rule compares one stage with the next (for example commands sent and acknowledged), it compares against work sent at least a grace period before `generatedAt`, so recent work is not reported as stuck.
 - **Tolerate restarts.** `increase()` treats a counter drop as a reset, so a restart does not look like a stall.
 - **Prefer current state from the source.** Read backlogs from the service over RPC, or from Recon's OM DB replica, when available, with Prometheus as the fallback. Every result and fact carries its source.
 - **Tell "holding back" from "stuck".** Some services pause work on purpose. Look for those signals and report a `WARN` with the reason before reporting a `FAIL`.
@@ -424,7 +478,7 @@ This is why **rule order matters**. The provider lists rules in pipeline order, 
 
 This section uses a hypothetical *SCM container replication* diagnosis as the example. See [Recon Diagnosis: Deletion](./recon-diagnosis-deletion) for a complete, real implementation.
 
-### Step 1: Map the pipeline
+### Step 1: Map the stages
 
 Before writing code, write down:
 
@@ -433,7 +487,22 @@ Before writing code, write down:
 - where each signal comes from: a Prometheus metric, an RPC, Recon's OM DB or node manager;
 - which signals move only on the leader.
 
-Check every metric name against the `/prom` endpoint of a running cluster.
+Check every metric name against the `/prom` endpoint of a running cluster, and check in the code where each metric is updated (on the leader only, or on every instance when a Ratis transaction is applied).
+
+#### Services that are not a flow
+
+Deletion is a flow: work passes from OM to SCM to the Datanodes. Not every service works like that, and the framework does not require it. A stage is only a label that groups rules on the page. For a service that is not a flow, stages describe what is checked, and rule order says which problem to report first.
+
+For example, a *Container Balancer* diagnosis (`SCMContainerBalancer`) works in iterations instead of a flow. It could be mapped like this:
+
+| Stage             | Example rule                                                                   | Result                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Balancer state    | The balancer is running when the operator expects it to                         | `SKIPPED` if the balancer was not started; `FAIL` if it stopped by itself.                                                         |
+| Iteration progress | Iterations finish, and each iteration moves data                               | `WARN` if iterations finish but move nothing, for example because no Datanode is above the threshold.                              |
+| Move execution    | Scheduled container moves complete instead of timing out or failing             | `FAIL` if most moves fail; names the source and target Datanodes.                                                                  |
+| Cluster balance   | Datanode utilization moves towards the threshold over the window                | `WARN` if utilization does not change while moves complete.                                                                        |
+
+Here the rules are not stages of one piece of work, and a `WARN` in *Iteration progress* is often the expected answer ("nothing to balance"). The same framework pieces apply: required rules, `SKIPPED` when the balancer is idle, affected hosts and panels with a "healthy looks like" sentence.
 
 ### Step 2: Choose the component identity
 
@@ -553,22 +622,31 @@ assertEquals("REPLICATION_NOT_DISPATCHING", response.getVerdict());
 
 Cover at least: a healthy cluster, an idle cluster (`SKIPPED`), each `FAIL` and `WARN` verdict, and Prometheus not configured.
 
+Unit tests with `FakePrometheus` check the rule logic, but not whether real metrics behave as the rules assume. Two kinds of integration tests close that gap:
+
+- **Metric existence.** Start a mini cluster with Prometheus scraping it and check that every metric a provider uses exists and has the expected labels.
+- **Fault injection.** Create a known fault in a running cluster and check both the metrics and the verdict. For deletion, examples are: stop a Datanode while blocks are pending (`DATANODE_UNRESPONSIVE`), keep SCM in safe mode (`SCM_IN_SAFEMODE`), and keep containers OPEN so that SCM skips transactions (`TRANSACTIONS_SKIPPED`). These run in the Docker Compose acceptance test setup, which already has a Prometheus.
+
 ### Step 8: Write the troubleshooting guide
 
 Add a page under the troubleshooting section of the documentation, with one anchor for each path the provider and its rules link to. Each anchor explains what the verdict means and what to check.
 
 ### Checklist
 
-- [ ] Rules are in pipeline order and each has a stage.
+- [ ] Rules are in stage order and each has a stage.
 - [ ] Every rule attaches its query, observed and expected value.
 - [ ] Missing data makes a rule `UNKNOWN`, never `PASS`.
 - [ ] Idle stages return `SKIPPED`.
 - [ ] Intentional pauses are reported as `WARN` with the reason.
-- [ ] Leader-only signals are summed or maxed across instances.
+- [ ] Leader-only counters are summed; counters updated on every replica are taken with `max`; timestamps come from the current leader.
+- [ ] Rules that decide whether the component works are marked required.
+- [ ] Per-instance rules check coverage against the instances Recon knows.
+- [ ] Interval-based thresholds follow the configured interval.
 - [ ] Affected hosts are named where possible.
 - [ ] Every panel has a "healthy looks like" description.
 - [ ] Next steps use commands and configuration keys that exist.
 - [ ] One test per fault, plus healthy, idle and no-Prometheus cases.
+- [ ] Fault-injection integration tests for the main verdicts.
 - [ ] Troubleshooting anchors exist for every linked path.
 
 ## 11. UI
@@ -611,7 +689,7 @@ Pick a service to see where it stops making progress.
 ```mermaid
 flowchart TD
   H["Header: category / name, window, Refresh, JSON"] --> V["Verdict banner + troubleshooting guide"]
-  V --> PS["Pipeline strip: worst status per stage"]
+  V --> PS["Stage strip: worst status per stage"]
   PS --> KA["Key numbers with source"]
   KA --> NS["Next steps + affected hosts"]
   NS --> G["Graphs with 'healthy looks like' captions"]
@@ -625,7 +703,7 @@ Each part of the page comes from one part of the provider:
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
 | Header, *Also in &lt;category&gt;* links | `getDisplayName()`, `getCategory()`, `getService()`, and the other providers in the category |
 | Verdict banner                             | The verdict rule's message, stage and troubleshooting link                                         |
-| Pipeline strip                             | `getStage()` of each rule, in rule order                                                         |
+| Stage strip                                | `getStage()` of each rule, in rule order                                                         |
 | Key numbers                                | `collectFacts()`                                                                                 |
 | Next steps, affected hosts                 | The verdict rule's next steps; affected hosts of all failing and warning rules                     |
 | Graphs                                     | `getPanels()`                                                                                    |
@@ -696,7 +774,7 @@ Each troubleshooting link is the base URL plus a provider or rule path.
 | **A CLI (`ozone admin ... diagnose`)** | Useful for scripts, but the JSON API already serves scripts, and the UI serves people. A CLI can wrap the API later.                                |
 | **A separate endpoint per service**      | Each would repeat validation, caching, verdict logic and UI. A plug-in interface pays off from the second diagnosis.                                |
 | **A scoring or ML model**                | Cannot be explained or reproduced. Operators need to see *why* and re-run the query.                                                              |
-| **New "stuck" metrics in each service**  | Needs changes in every service. Progress can already be derived from existing counters.                                                             |
+| **New "stuck" metrics in each service**  | Needs changes in every service before any diagnosis works. Progress can already be derived from existing counters, so the first diagnoses start without them. New metrics are still added where existing ones cannot tell causes apart (see section 3). |
 
 ## 15. Implementation plan
 
@@ -706,11 +784,11 @@ Each troubleshooting link is the base URL plus a provider or rule path.
 | 2. First diagnoses | Deletion, see [Recon Diagnosis: Deletion](./recon-diagnosis-deletion).                                                                                                                                   |
 | 3. UI              | `#/Diagnose` route with catalog and result views, navigation bar entry, types.                                                                                                                        |
 | 4. Docs            | Troubleshooting guides with the anchors the rules link to, and a Prometheus endpoint in the compose monitoring setup.                                                                                   |
-| 5. Follow-ups      | A test that scrapes `/prom` from a mini cluster and checks that every metric used by a rule exists; more diagnoses (replication, container balancer, snapshots).                                      |
+| 5. Follow-ups      | A test that scrapes `/prom` from a mini cluster and checks that every metric used by a rule exists; fault-injection tests in the acceptance setup; new Ozone metrics where a diagnosis cannot tell causes apart; more diagnoses (replication, container balancer, snapshots). |
 
 ## 16. Compatibility
 
-- No protobuf, RPC, RocksDB or metric changes. The REST endpoint and UI route are new.
+- The framework and the first diagnoses need no protobuf, RPC, RocksDB or metric changes. The REST endpoint and UI route are new. Metrics added later for better diagnosis are separate Ozone changes, and rules that use them return `UNKNOWN` on older versions.
 - `MetricsServiceProvider` gets a default method, so existing implementations still work.
 - `PrometheusServiceProviderImpl` must accept integer timestamps, which range queries can return.
 - If metric names change between Ozone versions, the affected rules return `UNKNOWN` with their query instead of a wrong verdict.

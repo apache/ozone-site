@@ -24,7 +24,7 @@ This document describes the first diagnoses built on the [Recon Diagnosis Framew
 
 ## 1. Summary
 
-Deletion in Ozone crosses three services. A key deleted by a client is first cleaned up by OM, its blocks are then handed to SCM, and SCM tells the Datanodes to remove the block data. When space is not reclaimed, the problem can be in any of the three.
+Deletion in Ozone crosses three services. A key deleted by a client is first cleaned up by OM, its blocks are then handed to SCM, SCM tells the Datanodes to delete the blocks, and each Datanode later removes the block data from disk. When space is not reclaimed, the problem can be in any of the three.
 
 Deletion is diagnosed as three components in one catalog category, *Deletion*:
 
@@ -32,11 +32,11 @@ Deletion is diagnosed as three components in one catalog category, *Deletion*:
 | --------------------------- | ----------------------- | -------- | ------------------------------------------------------------------------------- |
 | `OMDeletionService`       | OM key deletion         | OM       | KeyDeletingService, DirectoryDeletingService, purge through OM Ratis, snapshots |
 | `SCMDeletionService`      | SCM block deletion      | SCM      | Deleted block log, delete commands to Datanodes, acknowledgements, completion  |
-| `DatanodeDeletionService` | Datanode block deletion | Datanode | Delete transactions received and blocks removed, per Datanode                   |
+| `DatanodeDeletionService` | Datanode block deletion | Datanode | Delete transactions received, block data removed from disk                  |
 
 An operator who does not know where deletion is stuck can open the three in order: the result page links to the other components of the category.
 
-## 2. The deletion pipeline
+## 2. The deletion flow
 
 ```mermaid
 flowchart LR
@@ -48,33 +48,52 @@ flowchart LR
     S4["DN acknowledgement<br/>(S4, S6)"] --> S7["Transaction completion<br/>(S7)"]
   end
   subgraph DN["Datanode block deletion"]
-    D1["Heartbeat<br/>(D1)"] --> D2["Receive commands<br/>(D2)"] --> D3["BlockDeletingService<br/>(D3, D4, D5)"]
+    D1["Heartbeat<br/>(D1)"] --> D2["Mark blocks for deletion<br/>(D2)"] --> D3["BlockDeletingService<br/>removes data from disk<br/>(D3, D4, D5)"]
   end
   O4 -->|"blocks handed to SCM<br/>(O3 throttle)"| S2
   S3 -->|"delete commands"| D2
-  D3 -->|"ack"| S4
+  D2 -->|"ack"| S4
 ```
 
 1. **OM.** Deleted keys go to the `deletedTable` (and deleted directories to the `deletedDirTable`). KeyDeletingService and DirectoryDeletingService, which run only on the OM
    leader, pick them up, hand the blocks to SCM, and purge the entries through OM Ratis. Keys still referenced by a snapshot cannot be reclaimed until the snapshot is deleted.
 2. **SCM.** The blocks become transactions in the deleted block log. SCMBlockDeletingService, which runs only on the SCM leader, sends delete commands to the Datanodes that hold the replicas. A transaction completes when every replica has acknowledged it. SCM skips transactions whose container is still OPEN or does not have enough replicas.
-3. **Datanodes.** Each Datanode receives delete transactions, and its BlockDeletingService removes the block data from disk, then acknowledges on the next heartbeat.
+3. **Datanodes.** This happens in two steps:
+   1. `DeleteBlocksCommandHandler` receives the delete transactions, marks the blocks for deletion in the container metadata, and acknowledges the transactions to SCM on the next heartbeat.
+   2. Later, and independently, the Datanode's BlockDeletingService removes the marked block data from disk.
+
+   SCM sees only the first step. A completed SCM transaction therefore means the Datanodes **accepted** the deletion, not that the space was reclaimed. The SCM diagnosis covers acceptance (S4 to S7); only the Datanode diagnosis covers the actual removal from disk (D3 to D6). When SCM is healthy but space is not reclaimed, the Datanode diagnosis is the one to open.
 
 ## 3. How deletion maps onto the framework
 
-This is the result of the "map the pipeline" step in the framework's guide, and is the part to repeat for a new service.
+This is the result of the "map the stages" step in the framework's guide, and is the part to repeat for a new service.
 
 | Framework decision | Deletion choice                                                                                                                             | Why                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Components         | One per service: OM, SCM, Datanode                                                                                                          | Each service has its own metrics and its own operator actions. Smaller components keep each result page readable. |
-| Category           | `Deletion` for all three                                                                                                                  | They are one pipeline, so they appear together and link to each other.                                            |
-| Stages             | The pipeline steps above                                                                                                                    | The pipeline strip then reads as the deletion flow.                                                               |
-| Rule order         | Pipeline order inside each component                                                                                                        | The first failing rule is the earliest stage that stopped.                                                        |
+| Category           | `Deletion` for all three                                                                                                                  | They are one flow, so they appear together and link to each other.                                                |
+| Stages             | The stages above                                                                                                                            | The stage strip then reads as the deletion flow.                                                                  |
+| Rule order         | Stage order inside each component                                                                                                           | The first failing rule is the earliest stage that stopped.                                                        |
 | Datanode scope     | Only `DatanodeDeletionService`                                                                                                            | Datanode state is local; OM and SCM are cluster-wide.                                                             |
 | Current state      | SCM deleted block summary, Recon OM DB `deletedTable`, Recon node manager                                                                 | Backlogs are more accurate from the source than from a scraped gauge.                                             |
 | History            | Prometheus counters from OM `DeletingServiceMetrics`, SCM `ScmBlockDeletingServiceMetrics` and Datanode `BlockDeletingServiceMetrics` | Existing metrics; no new ones were added.                                                                         |
-| Leader handling    | OM and SCM counters summed, gauges `max`, timestamps `max`                                                                              | KeyDeletingService and SCMBlockDeletingService run only on the leader.                                            |
+| Leader handling    | Leader-only counters summed, OM purge counters `max`, gauges `max`, run timestamps from the current leader                                                                              | See [Leader handling](#31-leader-handling).                                            |
 | Holding back       | SCM skipped transactions, OM throttled by SCM, keys held by snapshots                                                                       | These are `WARN`s with the reason, not `FAIL`s.                                                               |
+
+### 3.1 Leader handling
+
+Each metric was checked in the Ozone code for where it is updated:
+
+| Metric | Updated in | Updated on | Aggregation |
+| ------ | ---------- | ---------- | ----------- |
+| OM keys and directories sent for purge, keys processed | KeyDeletingService, DirectoryDeletingService | OM leader only | `sum(increase(...))` |
+| OM keys purged, directories purged | `validateAndUpdateCache()` of `OMKeyPurgeRequest` and `OMDirectoriesPurgeRequestWithFSO` | Every OM, when the Ratis transaction is applied | `max(increase(...))` |
+| OM KeyDeletingService and DirectoryDeletingService last run timestamp | KeyDeletingService, DirectoryDeletingService | OM leader only | Current leader, from the `OMHAMetrics` leader state |
+| SCM delete commands sent, transactions created and completed, acknowledgements | SCMBlockDeletingService, `DeletedBlockLogImpl`, `SCMDeletedBlockTransactionStatusManager` | SCM leader only | `sum(increase(...))` |
+
+Summing the OM purge counters would count each purge once per OM, three times in a typical HA setup. That would make purge look faster than it is, and could hide `PURGE_NOT_COMPLETING`. O4 and O5 therefore compare the `sum` of keys sent for purge with the `max` of keys purged.
+
+OM `DeletingServiceMetrics` are gauges that only increase and start from zero again when OM restarts. `increase()` treats that drop as a reset, as it does for counters.
 
 ## 4. Code layout
 
@@ -91,7 +110,7 @@ Framework pieces that deletion uses:
 
 - `DiagnosisLiveState` readers: `getScmDeletedBlockSummary()` (SCM RPC), `getOmDeletedKeySummary()` (Recon OM DB, through `ReconGlobalMetricsService`) and
   `getDatanodes()` (Recon node manager). These are the same sources behind Recon's `PendingDeletionEndpoint` and `NodeEndpoint`.
-- Registration in `DiagnosisModule`, in pipeline order:
+- Registration in `DiagnosisModule`, in stage order:
 
   ```java
   providers.addBinding().to(OmDeletionDiagnosisProvider.class);
@@ -113,13 +132,16 @@ Each provider follows the same shape, which a new provider can copy:
 
 All thresholds live in `DeletionDiagnosisSupport` or in the provider, as named constants.
 
+Thresholds that depend on how often a service runs are not a fixed number of seconds. They are a multiple of the configured interval, read from Recon's configuration: `ozone.block.deleting.service.interval` for KeyDeletingService and `ozone.directory.deleting.service.interval` for DirectoryDeletingService. A cluster with a 1200s interval therefore gets a stale threshold of 15 x 1200s, not 900s. Because Recon's configuration can differ from OM's, the result shows the interval it used, and `ozone.recon.diagnosis.deletion.service.stale.threshold` can override the computed value. The ratio thresholds do not depend on the interval, because they compare two counters over the same window.
+
 | Constant                   | Value | Used by                                                                                                              |
 | -------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------- |
 | `MIN_ACK_RATIO`          | 10%   | S4: below this share of acknowledged commands, Datanodes are unresponsive.                                           |
+| `ACK_GRACE_HEARTBEATS`   | 5     | S4: only commands sent at least this many heartbeat intervals (`hdds.heartbeat.interval`, 30s by default) before the evaluation time must be acknowledged. |
 | `FAILURE_RATIO_CRITICAL` | 5%    | S5, D4: at or above this share of failed deletions, the rule fails.                                                  |
 | `FAILURE_RATIO_WARNING`  | 1%    | S5, D4: at or above this share, the rule warns.                                                                      |
 | `MIN_DRAIN_RATIO`        | 5%    | S8, D6: the backlog must shrink by at least this much over the window.                                               |
-| `SERVICE_STALE_SECONDS`  | 900s  | O1, O2: a deleting service not run for this long is considered stopped. That is 15 runs at the default 60s interval. |
+| `SERVICE_STALE_RUNS`     | 15    | O1, O2: a deleting service that has not run for this many configured intervals is considered stopped. At the default 60s interval, that is 900s. |
 | `SNAPSHOT_HELD_RATIO`    | 50%   | O6: at or above this share of not-reclaimable keys, snapshots are holding deletion back.                             |
 
 ## 6. SCM block deletion (`SCMDeletionService`)
@@ -133,7 +155,7 @@ All thresholds live in `DeletionDiagnosisSupport` or in the provider, as named c
 | `S1-safemode`        | SCM readiness              | `max(safe_mode_metrics_scm_in_safe_mode)`                                                                             | FAIL if 1                                                                                        | `SCM_IN_SAFEMODE`                                                                                         |
 | `S2-backlog`         | SCM deleted block log      | `getDeletedBlockSummary()` over SCM RPC; fallback `max(scm_block_deleting_service_num_block_deletion_transactions)` | Always PASS: reports the backlog                                                                 | -                                                                                                           |
 | `S3-dispatch`        | SCM -> Datanode dispatch   | `..._num_block_deletion_command_sent`, `..._num_skipped_transactions`                                               | SKIPPED if nothing pending. WARN if nothing sent but transactions skipped. FAIL if nothing sent. | `TRANSACTIONS_SKIPPED`, `SCM_NOT_DISPATCHING`                                                           |
-| `S4-acknowledged`    | Datanode acknowledgement   | `..._command_success` + `..._command_failure` vs sent; `..._commands_timeout` by Datanode                         | SKIPPED if nothing sent. FAIL if under 10% acknowledged; names Datanodes with timeouts.          | `DATANODE_UNRESPONSIVE`                                                                                   |
+| `S4-acknowledged`    | Datanode acknowledgement   | `..._command_success` + `..._command_failure` vs commands sent before the grace period; `..._commands_timeout` by Datanode                         | SKIPPED if nothing was sent before the grace period. FAIL if under 10% of those were acknowledged; names Datanodes with timeouts.          | `DATANODE_UNRESPONSIVE`                                                                                   |
 | `S5-execution`       | Datanode execution         | `..._transaction_success_on_datanodes`, `..._transaction_failure_on_datanodes`                                      | SKIPPED if no results. FAIL at 5% failed, WARN at 1%.                                            | `DATANODE_DELETE_FAILURES`                                                                                |
 | `S6-datanode-health` | Datanode acknowledgement   | Recon node manager                                                                                                      | SKIPPED if nothing pending. WARN if in-service Datanodes are not healthy; names them.            | `DATANODES_UNHEALTHY`                                                                                     |
 | `S7-completion`      | SCM transaction completion | `..._transaction_completed` vs `..._command_success`                                                                | SKIPPED if nothing pending or acknowledged. FAIL if acknowledged but none completed.             | `TRANSACTIONS_NOT_COMPLETING`                                                                             |
@@ -145,6 +167,7 @@ Points worth copying:
 
 - **S3 checks for intentional skips before failing.** A backlog with no commands sent is a `FAIL` only if SCM did not skip transactions on purpose. If it did, the result is a `WARN`
   that tells the operator to look at OPEN or under-replicated containers.
+- **S4 gives Datanodes time to answer.** Commands sent during the last `ACK_GRACE_HEARTBEATS` heartbeat intervals are left out of the comparison (commands sent are read with `increase(...[${window}] offset ${grace})`). A burst of commands at the end of the window is then not reported as `DATANODE_UNRESPONSIVE`. The per-Datanode command timeouts reported by SCM are the direct signal that commands were not answered in time.
 - **S4 names the hosts.** It maps the `datanode` label of the timeout metric (a UUID) to a hostname with Recon's node list, and falls back to the UUID.
 - **S2 shows the fallback pattern.** It reads SCM over RPC and, if that fails, the Prometheus gauge, and records which one it used in `source`.
 - **S1 links a specific guide.** It uses `withTroubleshootingPath("safemode")` instead of the deletion guide.
@@ -164,15 +187,15 @@ Facts: pending transactions, pending blocks and pending replicated size (from SC
 
 ### 7.1 Rules
 
-OM `DeletingServiceMetrics` reset when OM restarts; `increase()` treats the drop as a counter reset, so a restart does not look like a stall. Run timestamps take the most recent OM.
+OM `DeletingServiceMetrics` reset when OM restarts; `increase()` treats the drop as a counter reset, so a restart does not look like a stall. Run timestamps come from the current OM leader, and purge counters are aggregated as described in [Leader handling](#31-leader-handling).
 
 | Rule                | Stage                       | Signal                                                                                | Result                                                                                          | Verdict                                    |
 | ------------------- | --------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `O1-kds-running`  | OM KeyDeletingService       | `time() - max(deleting_service_metrics_kds_last_run_timestamp) / 1000`, keys purged | PASS if it ran in the last 900s or purged keys. SKIPPED if no keys are pending. FAIL otherwise. | `KEY_DELETING_SERVICE_NOT_RUNNING`       |
-| `O2-dds-running`  | OM DirectoryDeletingService | same for `dds_last_run_timestamp`, directories purged                               | WARN if it has not run for 900s and purged nothing.                                             | `DIRECTORY_DELETING_SERVICE_NOT_RUNNING` |
+| `O1-kds-running`  | OM KeyDeletingService       | `time() - kds_last_run_timestamp / 1000` of the current OM leader, keys purged | PASS if it ran within the stale threshold or purged keys. SKIPPED if no keys are pending. FAIL otherwise. | `KEY_DELETING_SERVICE_NOT_RUNNING`       |
+| `O2-dds-running`  | OM DirectoryDeletingService | same for `dds_last_run_timestamp`, directories purged                               | WARN if it has not run within the stale threshold and purged nothing.                                             | `DIRECTORY_DELETING_SERVICE_NOT_RUNNING` |
 | `O3-scm-throttle` | OM -> SCM handoff           | `..._num_key_deletion_throttled_by_scm_lag`                                         | WARN if > 0                                                                                     | `KEY_DELETION_THROTTLED_BY_SCM`          |
-| `O4-key-purge`    | OM purge (Ratis)            | `..._num_keys_sent_for_purge` vs `..._num_keys_purged`                            | SKIPPED if nothing sent. FAIL if sent but none purged.                                          | `PURGE_NOT_COMPLETING`                   |
-| `O5-dir-purge`    | OM purge (Ratis)            | `..._num_dirs_sent_for_purge` vs `..._num_dirs_purged`                            | SKIPPED if nothing sent. FAIL if sent but none purged.                                          | `DIRECTORY_PURGE_NOT_COMPLETING`         |
+| `O4-key-purge`    | OM purge (Ratis)            | `sum` of `..._num_keys_sent_for_purge` vs `max` of `..._num_keys_purged`                            | SKIPPED if nothing sent. FAIL if sent but none purged.                                          | `PURGE_NOT_COMPLETING`                   |
+| `O5-dir-purge`    | OM purge (Ratis)            | `sum` of `..._num_dirs_sent_for_purge` vs `max` of `..._num_dirs_purged`                            | SKIPPED if nothing sent. FAIL if sent but none purged.                                          | `DIRECTORY_PURGE_NOT_COMPLETING`         |
 | `O6-snapshots`    | Snapshot reclamation        | `max(..._aos_keys_not_reclaimable_last)` / `max(..._aos_keys_iterated_last)`      | SKIPPED if no keys iterated. WARN at 50%.                                                       | `KEYS_HELD_BY_SNAPSHOTS`                 |
 | `O7-progress`     | End-to-end progress         | Recon OM DB `deletedTable` count, `..._num_keys_processed`                        | UNKNOWN if the Recon OM DB is not available. WARN if keys are pending and none processed.       | `PENDING_KEYS_NOT_PROCESSED`             |
 
@@ -266,10 +289,10 @@ The guide must provide every anchor in this table.
 
 To add a diagnosis for another service, repeat what was done for deletion:
 
-1. **Split by service.** One component per service the pipeline crosses, all in one category.
+1. **Split by service.** One component per service the flow crosses, all in one category.
 2. **Write the stages down first** (section 2), then decide for each stage which signal shows
    progress, which shows a backlog, and which shows intentional holding back (section 3).
-3. **Copy the provider shape** (section 4): constants for every query, a rule list in pipeline
+3. **Copy the provider shape** (section 4): constants for every query, a rule list in stage
    order, a panel list, best-effort facts, one method per rule.
 4. **Name the thresholds** as constants, with a comment on why the value was chosen (section 5).
 5. **Return `SKIPPED` when there is nothing to do**, as S3, S4, O1 and D2 do, so idle clusters
