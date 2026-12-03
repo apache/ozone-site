@@ -429,12 +429,12 @@ Showing Object Lock settings in the ozone shell is left to a follow-up (see [Fut
 **OzoneBucket**
 
 ```java
-public void setDefaultRetention(BucketRetention bucketRetention);
-public BucketRetention getDefaultRetention();
+public void setObjectLockConfiguration(BucketRetention bucketRetention);
+public BucketRetention getObjectLockConfiguration();
 public void setObjectRetention(String keyName, ObjectRetention retention, boolean bypassGovernanceRetention);
 public ObjectRetention getObjectRetention(String keyName);
-public void setLegalHold(String keyName, boolean hold);
-public boolean getLegalHold(String keyName);
+public void setObjectLegalHold(String keyName, boolean hold);
+public boolean getObjectLegalHold(String keyName);
 ```
 
 * `setObjectRetention` with an empty retention removes it (see [Retention Updates](#retention-updates)).
