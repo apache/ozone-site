@@ -77,7 +77,7 @@ Each rule must include at least one action (`Expiration` and/or `AbortIncomplete
 The expiration action supports two modes:
 
 - Days: Objects expire after the specified number of days since the last modification time. Must be a positive integer and cannot be 0.
-- Date: Specifies a UTC point in time. All objects last modified before that time are considered expired.
+- Date: Specifies a UTC point in time. When the date arrives, all qualified objects (based on the filter criteria) are considered expired immediately. Object's last modified time is not relevant in this mode. When the date is past and rule is still enabled, any new qualified object created in the bucket will be expired immediately after the creation.
 
 Each rule can specify at most one Expiration action. `Days` and `Date` are mutually exclusive.
 
