@@ -40,6 +40,9 @@ jobs:
   docusaurus:
     needs: static
     uses: $/.github/workflows/docusaurus.yml
+    permissions:
+      contents: read
+      pull-requests: read
   publish:
     needs: docusaurus
     if: ${{ github.event_name == 'push' && github.ref_name == 'master' }}

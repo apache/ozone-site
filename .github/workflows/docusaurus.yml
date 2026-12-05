@@ -87,6 +87,28 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 1
+    - name: Copy website build for the pull request preview
+      if: ${{ github.event_name == 'pull_request' }}
+      run: |
+        cp -R build preview
+    - name: Save pull request preview artifact
+      if: ${{ github.event_name == 'pull_request' }}
+      uses: apache/infrastructure-actions/website-comment/preview-artifact@preview-artifact/v1
+      with:
+        path: preview
+        paths: |
+          blog/
+          docs/
+          src/
+          static/
+          versioned_docs/
+          versioned_sidebars/
+          Dockerfile
+          babel.config.js
+          docusaurus.config.js
+          package.json
+          pnpm-lock.yaml
+          versions.json
   run-website:
     needs:
     - build-website
