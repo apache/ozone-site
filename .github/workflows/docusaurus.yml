@@ -87,6 +87,8 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 1
+    # The build directory may be owned by root since the build runs in Docker, and preview-artifact writes
+    # preview-meta.json into its path, so upload a copy owned by the runner user.
     - name: Copy website build for the pull request preview
       if: ${{ github.event_name == 'pull_request' }}
       run: |
