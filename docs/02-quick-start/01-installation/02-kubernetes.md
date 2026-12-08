@@ -132,5 +132,11 @@ kubectl port-forward scm-0 9876:9876
 ```
 
 :::note Client connectivity
-If metadata operations work but client-to-Datanode data traffic fails, or Datanode pods restart often, set `hdds.datanode.use.datanode.hostname=true` on clients and Datanodes. See [Troubleshooting client connectivity](../../troubleshooting/client-connectivity).
+Three different Kubernetes connectivity problems, each with its own setting:
+
+- Metadata operations work but client-to-Datanode data traffic fails, or Datanode pods restart often — set `hdds.datanode.use.datanode.hostname=true` on clients and Datanodes.
+- `[pod_name].[service_name]` is not resolvable yet while a pod is still starting — set `ozone.network.flexible.fqdn.resolution.enabled=true` on SCM and OM.
+- A recreated pod gets a new IP and the JVM DNS cache keeps the old one — set `ozone.network.jvm.address.cache.enabled=false` on SCM, OM, Datanodes, S3 Gateway, and Recon.
+
+See [Troubleshooting client connectivity](../../troubleshooting/client-connectivity).
 :::
