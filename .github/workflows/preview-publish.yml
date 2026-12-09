@@ -1,0 +1,61 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Publishes a preview of a pull request to https://ozone-pr<N>.staged.apache.org once a committer adds the preview
+# label or comments /show-preview. The preview-site artifact is uploaded by the ci workflow.
+# This workflow runs from the default branch and never checks out or runs pull request code.
+# See https://github.com/apache/infrastructure-actions/tree/main/website-comment#security-model
+
+name: Publish PR preview
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] -- default branch code, no pull request input
+    workflows:
+    - ci
+    - Preview signal
+    types:
+    - completed
+  issue_comment:
+    types:
+    - created
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Arm and publish this pull request number (blank: reconcile every pull request)"
+        required: false
+        type: string
+
+permissions: { }
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+    concurrency:
+      group: preview-publish
+      cancel-in-progress: false
+    steps:
+    - name: Publish pull request previews
+      uses: apache/infrastructure-actions/website-comment/preview-publish@preview-publish/v1
+      with:
+        site-name: ozone
+        build-workflow: ci.yml
+        howto: with-preview-artifact
+        pr: ${{ inputs.pr }}

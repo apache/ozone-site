@@ -77,7 +77,7 @@ Each rule must include at least one action (`Expiration` and/or `AbortIncomplete
 The expiration action supports two modes:
 
 - Days: Objects expire after the specified number of days since the last modification time. Must be a positive integer and cannot be 0.
-- Date: Specifies a UTC point in time. All objects last modified before that time are considered expired.
+- Date: Specifies a UTC point in time. When the date arrives, all qualified objects (based on the filter criteria) are considered expired immediately. Object's last modified time is not relevant in this mode. When the date is past and rule is still enabled, any new qualified object created in the bucket will be expired immediately after the creation.
 
 Each rule can specify at most one Expiration action. `Days` and `Date` are mutually exclusive.
 
@@ -345,6 +345,37 @@ The following table lists all related configuration properties:
 | `ozone.lifecycle.service.move.to.trash.enabled` | `true` | When enabled, expired objects are moved to trash; when disabled, they are deleted directly. Not applicable to OBS buckets. |
 | `ozone.lifecycle.service.delete.cached.directory.max-count` | `1000000` | The maximum number of directories cached in memory during recursive evaluation of FSO buckets. The current evaluation will be aborted if this limit is exceeded. |
 | `ozone.om.open.mpu.expire.threshold` | `30d` | Age threshold for the `MultipartUploadCleanupService`. Incomplete multipart uploads older than this value are unconditionally aborted by that service. Enabled `AbortIncompleteMultipartUpload` lifecycle rules must have `DaysAfterInitiation` strictly less than this value; otherwise the lifecycle configuration is rejected at creation time. |
+
+### Change Configuration Without OM Restart {#runtime-reconfiguration}
+
+All `ozone.lifecycle.service.*` properties can be changed on a running OM without a restart:
+
+- `ozone.lifecycle.service.enabled`
+- `ozone.lifecycle.service.interval`
+- `ozone.lifecycle.service.timeout`
+- `ozone.lifecycle.service.workers`
+- `ozone.lifecycle.service.delete.batch-size`
+- `ozone.lifecycle.service.mpu.abort.limit.per.task`
+- `ozone.lifecycle.service.delete.cached.directory.max-count`
+- `ozone.lifecycle.service.state.save.interval.ms`
+- `ozone.lifecycle.service.state.save.keys.processed`
+- `ozone.lifecycle.service.move.to.trash.enabled`
+
+To apply a change, update `ozone-site.xml` on the OM and run the reconfig command. See [Dynamic Property Reload](./dynamic-property-reload) for more details.
+
+```shell
+ozone admin reconfig --service=OM --address=<om-host:port> start
+ozone admin reconfig --service=OM --address=<om-host:port> status
+```
+
+How the new values take effect:
+
+- Most changes apply right away. Running tasks pick up the new values at their next batch.
+- Changing `ozone.lifecycle.service.interval`, or setting `ozone.lifecycle.service.enabled` to `true`, restarts the lifecycle service. Running tasks stop at their next checkpoint and continue from the saved progress in the next run.
+- Setting `ozone.lifecycle.service.enabled` to `false` stops running tasks and prevents new ones from starting.
+- All numeric values must be positive. If any value is invalid, the reconfiguration fails and none of the lifecycle settings are changed.
+
+In OM HA mode, reconfiguration applies only to the OM node given in `--address`. Run the command on every OM so that the same settings remain in effect after a leader change.
 
 ## Administrative Operations
 
