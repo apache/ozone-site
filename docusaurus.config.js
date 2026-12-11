@@ -336,6 +336,9 @@ const config = {
       // },
 
       image: 'img/social-card.png',
+	  metadata: [
+		{name 'twitter:site', content: '@ApacheOzone'},
+	  ],
       navbar: {
         title: 'Apache Ozone',
         logo: {
@@ -425,6 +428,27 @@ const config = {
       },
       footer: {
         links: [
+		  {
+			title: 'Apache Ozone',
+			items: [
+			  {
+			    label: 'Download',
+				to: 'download',
+			  },
+			  {
+			    label: 'Docs',
+				to: 'docs',
+			  },
+			  {
+			    label: 'Blog',
+				to: '/blog',
+			  },
+			  {
+			    label: 'Community',
+				to: 'community/communication-channels',
+			  },
+			],
+		  },
           {
             title: 'Apache Software Foundation',
             items: [
