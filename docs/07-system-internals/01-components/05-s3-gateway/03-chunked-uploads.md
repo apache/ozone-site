@@ -73,7 +73,9 @@ The trailer section must end with a blank line and the request body must end the
 | Failure | S3 error | HTTP status |
 |---|---|---|
 | Missing decoded length or required `x-amz-trailer` declaration, or a supplied `Content-Encoding` without `aws-chunked` | `InvalidArgument` | 400 |
-| Unsupported trailer name, malformed checksum, invalid chunk or trailer framing, or a missing required final chunk or trailer | `InvalidRequest` | 400 |
+| Unsupported trailer name, malformed checksum, or invalid chunk framing | `InvalidRequest` | 400 |
+| Invalid trailer framing, or a trailer header other than the one declared in `x-amz-trailer` | `MalformedTrailerError` | 400 |
+| Body ends before the required final chunk or declared trailer is complete | `IncompleteBody` | 400 |
 | Checksum does not match the decoded payload | `BadDigest` | 400 |
 | Well-formed chunk or trailer signature fails an enabled HMAC check | `SignatureDoesNotMatch` | 403 |
 | Derived key missing when HMAC verification is requested in secure mode | `InternalError` | 500 |
