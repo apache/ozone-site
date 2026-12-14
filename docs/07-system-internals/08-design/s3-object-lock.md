@@ -488,7 +488,39 @@ Other changes:
 
 **Put Object**
 
-![object-lock-put-object.png](object-lock-put-object.png)
+```mermaid
+sequenceDiagram
+    actor Client
+    participant S3G as S3 Gateway
+    participant OM as Ozone Manager
+    participant RS as Raft Server
+    participant DN as Datanode
+
+    activate Client
+    Client->>+S3G: Put Object
+    S3G->>+OM: Create Key
+
+    OM->>+OM: Check WORM (preExecute)
+    OM-->>Client: Fail-fast put rejected
+    deactivate OM
+
+    OM->>+RS: Create Key
+    RS-->>S3G: Create Key success
+
+    S3G->>+DN: Write data to Datanode
+    deactivate DN
+
+    S3G->>OM: Commit Key
+    OM->>RS: Commit Key
+
+    RS->>+RS: Check WORM (validateAndUpdateCache)
+    RS-->>Client: Commit response
+    deactivate RS
+    deactivate RS
+    deactivate OM
+    deactivate S3G
+    deactivate Client
+```
 
 * Create Key: a WORM check in `preExecute` fails fast. It does not need to be linearizable, and it avoids sending doomed requests through Ratis.
 * Commit Key: the final WORM check in `validateAndUpdateCache` is linearizable, so only one write can succeed on a locked key.
