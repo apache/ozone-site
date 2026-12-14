@@ -337,7 +337,7 @@ const config = {
 
       image: 'img/social-card.png',
 	  metadata: [
-		{name 'twitter:site', content: '@ApacheOzone'},
+		{name: 'twitter:site', content: '@ApacheOzone'},
 	  ],
       navbar: {
         title: 'Apache Ozone',
