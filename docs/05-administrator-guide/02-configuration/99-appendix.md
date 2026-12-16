@@ -864,6 +864,7 @@ This page provides a comprehensive overview of the configuration keys available 
 | `ozone.tracing.client.application-aware` | true | `OZONE`, `HDDS` | Only effective when ozone.tracing.enabled=false. When true, Ozone will continue an application-supplied trace (via GlobalOpenTelemetry or a wire-propagated context) as child spans, but will NOT start a new root trace on its own. |
 | `ozone.tracing.enabled` | false | `OZONE`, `HDDS` | If true, tracing is initialized and spans may be exported (subject to sampling). |
 | `ozone.tracing.endpoint` |  | `OZONE`, `HDDS` | OTLP gRPC receiver endpoint URL. |
+| `ozone.tracing.internal.enabled` | false | `OZONE`, `HDDS` | When true (and ozone.tracing.enabled=true), timer-driven internal work may start new root spans via executeInternalSpan. |
 | `ozone.tracing.sampler` | -1 | `OZONE`, `HDDS` | Root trace sampling ratio (0.0 to 1.0). |
 | `ozone.tracing.span.sampling` |  | `OZONE`, `HDDS` | Optional per-span sampling: comma-separated spanName:rate entries. |
 | `ozone.volume.io.percentiles.intervals.seconds` | 60 | `OZONE`, `DATANODE` | This setting specifies the interval (in seconds) for monitoring percentile performance metrics. It helps in tracking the read and write performance of DataNodes in real-time, allowing for better identification and analysis of performance issues. |
