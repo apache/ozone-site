@@ -228,8 +228,8 @@ Two new fields: retention & legalHold.
 ```protobuf
 message KeyInfo {
   // ... existing fields
-  optional KeyRetention retention = 23;
-  optional bool legalHold = 24 [default = false];
+  optional KeyRetention retention = 24;
+  optional bool legalHold = 25 [default = false];
 }
 
 message KeyRetention {
