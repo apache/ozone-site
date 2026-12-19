@@ -49,6 +49,22 @@ The Datanode needs to be able to create this path. On the other hand, it should 
 
 If you configure the `ozone.domain.socket.path` to some value, for example `/dir1/dir2/ozone_dn_socket`, please make sure that both `dir1` and `dir2` are existing directories, but the file `ozone_dn_socket` does not exist under `dir2`. `ozone_dn_socket` will be created by Ozone Datanode later during its startup.
 
+### Configuration Reference
+
+The following properties configure short-circuit local reads. Set them in `ozone-site.xml`.
+
+| Property | Default | Where | Description |
+| --- | --- | --- | --- |
+| `ozone.client.read.short-circuit` | `false` | Datanode and client | Turns the feature on or off. |
+| `ozone.domain.socket.path` | (empty) | Datanode and client | Sets the path of the UNIX domain socket that will be used for communication between the Datanode and local Ozone clients. If the string `_PORT` is present in this path, it will be replaced with the Datanode container IPC (gRPC) port. Required when the feature is on. This is a mandatory configuration for short-circuit local reads setup. |
+| `ozone.client.read.short-circuit.buffer.size` | `128KB` | Datanode and client | Buffer size for reading and writing on the domain socket. |
+| `ozone.client.read.short-circuit.disable.interval` | `600` (seconds) | Client | How long the short-circuit read stays disabled after an unexpected domain socket I/O error. |
+| `ozone.client.read.short-circuit.streams.cache.size` | `256` | Client | Maximum number of local block replicas a client caches, including block metadata and the open file descriptor. Reopening a cached block does not send `GetBlock` to the Datanode. Set to `0` to disable the cache. Used only when short-circuit read is enabled. |
+| `ozone.client.read.short-circuit.streams.cache.expiry` | `5m` | Client | How long a cached local block replica is kept. Set to `0` to disable the cache. Used only when short-circuit read is enabled. |
+| `ozone.client.read.timeout` | `30s` | Datanode and client | Read timeout for gRPC and the short-circuit client. |
+| `ozone.client.write.timeout` | `30s` | Datanode and client | Write timeout for the short-circuit client. |
+| `hdds.datanode.read.chunk.threads.per.volume` | `10` | Datanode | Also sets the maximum number of concurrent domain socket connections: this value × number of data volumes × 5. |
+
 ### Example Configuration
 
 To enable short-circuit read, here is an example configuration.
