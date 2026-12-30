@@ -40,7 +40,7 @@ It makes use of a UNIX domain socket, a special path in the filesystem. You will
    <value></value>
    <description> This is a path to a UNIX domain socket that will be used for 
       communication between the Datanode and local Ozone clients. 
-      If the string "_PORT" is present in this path, it will be replaced by the TCP port of the Datanode.
+      If the string "_PORT" is present in this path, it will be replaced by the container IPC (gRPC) port of the Datanode.
    </description>
 </property>
 ```
@@ -61,9 +61,9 @@ The following properties configure short-circuit local reads. Set them in `ozone
 | `ozone.client.read.short-circuit.disable.interval` | `600` (seconds) | Client | How long the short-circuit read stays disabled after an unexpected domain socket I/O error. |
 | `ozone.client.read.short-circuit.streams.cache.size` | `256` | Client | Maximum number of local block replicas a client caches, including block metadata and the open file descriptor. Reopening a cached block does not send `GetBlock` to the Datanode. Set to `0` to disable the cache. Used only when short-circuit read is enabled. |
 | `ozone.client.read.short-circuit.streams.cache.expiry` | `5m` | Client | How long a cached local block replica is kept. Set to `0` to disable the cache. Used only when short-circuit read is enabled. |
-| `ozone.client.read.timeout` | `30s` | Datanode and client | Read timeout for gRPC and the short-circuit client. |
+| `ozone.client.read.timeout` | `30s` | Datanode and client | Read timeout for gRPC reads on clients in general, not only short-circuit reads. Also used by the short-circuit client. |
 | `ozone.client.write.timeout` | `30s` | Datanode and client | Write timeout for the short-circuit client. |
-| `hdds.datanode.read.chunk.threads.per.volume` | `10` | Datanode | Also sets the maximum number of concurrent domain socket connections: this value × number of data volumes × 5. |
+| `hdds.datanode.read.chunk.threads.per.volume` | `10` | Datanode | Sets the size of the Datanode gRPC read thread pool per volume. Also sets the maximum number of concurrent domain socket connections: this value × number of data volumes × 5. |
 
 ### Example Configuration
 
